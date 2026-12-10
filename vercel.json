@@ -1,5 +1,5 @@
 {
   "crons": [
-    { "path": "/api/cron/ecosystem-report", "schedule": "*/5 * * * *" }
+    { "path": "/api/cron/ecosystem-report", "schedule": "0 9 * * *" }
   ]
 }

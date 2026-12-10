@@ -1,0 +1,1 @@
+ALTER TABLE "conversation_members" ADD CONSTRAINT "conversation_members_conversation_id_user_id_pk" PRIMARY KEY("conversation_id","user_id");

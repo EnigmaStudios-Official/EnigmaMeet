@@ -4,6 +4,7 @@ import { and, eq, gt } from "drizzle-orm";
 import { getDb } from "@/lib/db";
 import { sessions, users } from "@/lib/db/schema";
 import { hashPassword, hashSessionToken, verifyPassword } from "@/lib/auth-crypto";
+import { getDatabaseErrorCode, getErrorName } from "@/lib/auth-errors";
 
 const sessionCookie = "enigmeet_session";
 const sessionDuration = 30 * 24 * 60 * 60 * 1000;
@@ -38,7 +39,19 @@ export async function registerAccount(name: string, email: string, password: str
   const passwordHash = await hashPassword(password);
   const [account] = await db.insert(users).values({ id, name: name.trim(), email: normalizedEmail, passwordHash })
     .returning({ id: users.id, name: users.name, email: users.email });
-  await startSession(account.id);
+  try {
+    await startSession(account.id);
+  } catch (error) {
+    try {
+      await db.delete(users).where(eq(users.id, account.id));
+    } catch (cleanupError) {
+      console.error("[auth.register] Could not remove incomplete account", {
+        errorName: getErrorName(cleanupError),
+        databaseCode: getDatabaseErrorCode(cleanupError) ?? "unavailable",
+      });
+    }
+    throw error;
+  }
   return account;
 }
 

@@ -1,4 +1,5 @@
 import { registerAccount } from "@/lib/auth";
+import { getDatabaseErrorCode, getErrorName, getRegistrationFailure } from "@/lib/auth-errors";
 
 export const runtime = "nodejs";
 
@@ -25,6 +26,11 @@ export async function POST(request: Request) {
     if (error instanceof Error && error.message === "ACCOUNT_EXISTS") {
       return Response.json({ error: "Ya existe una cuenta con ese correo." }, { status: 409 });
     }
-    return Response.json({ error: "No se pudo crear la cuenta. Inténtalo más tarde." }, { status: 503 });
+    console.error("[auth.register] Account creation failed", {
+      errorName: getErrorName(error),
+      databaseCode: getDatabaseErrorCode(error) ?? "unavailable",
+    });
+    const failure = getRegistrationFailure(error);
+    return Response.json({ error: failure.error }, { status: failure.status });
   }
 }

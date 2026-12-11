@@ -1,17 +1,17 @@
 "use client";
 
 import {
-  ArrowUpRight, Bell, CalendarDays, ChevronDown, ChevronLeft, ChevronRight,
-  CircleHelp, LayoutDashboard, MessageCircle, MoreHorizontal, Plus, Search, Settings2,
+  ArrowUpRight, Bell, CalendarDays, Camera, Check, ChevronDown, ChevronLeft, ChevronRight,
+  CircleHelp, LayoutDashboard, LogOut, MessageCircle, MoreHorizontal, Plus, Search, Settings2,
   Users, Video, X,
   type LucideIcon,
 } from "lucide-react";
-import { FormEvent, useMemo, useState } from "react";
+import { ChangeEvent, FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 
 type Section = "Inicio" | "Mensajes" | "Calendario" | "Llamadas" | "Contactos";
 type CalendarEvent = { id: number; title: string; time: string; tag: string; day: string };
-type Account = { id: string; name: string; email: string };
+type Account = { id: string; name: string; email: string; avatarUrl: string | null };
 
 const navigation: { name: Section; icon: LucideIcon }[] = [
   { name: "Inicio", icon: LayoutDashboard },
@@ -25,18 +25,47 @@ const localDay = (date: Date) => `${date.getFullYear()}-${String(date.getMonth()
 
 const initialsFor = (name: string) => name.split(/\s+/).slice(0, 2).map((part) => part[0]?.toUpperCase() ?? "").join("");
 
-function Avatar({ initials, color = "coral", online = false, small = false }: { initials: string; color?: string; online?: boolean; small?: boolean }) {
-  return <span className={`avatar avatar-${color}${small ? " avatar-small" : ""}`}>{initials}{online && <i className="online-dot" />}</span>;
+function Avatar({ initials, color = "coral", online = false, small = false, avatarUrl }: { initials: string; color?: string; online?: boolean; small?: boolean; avatarUrl?: string | null }) {
+  return <span className={`avatar avatar-${color}${small ? " avatar-small" : ""}`}>{avatarUrl ? <img src={avatarUrl} alt="" /> : initials}{online && <i className="online-dot" />}</span>;
 }
 
-function Header({ section, account, onCreate, onSignOut }: { section: Section; account: Account; onCreate: () => void; onSignOut: () => void }) {
+function Header({ section, account, onCreate, onOpenProfile, onSignOut }: { section: Section; account: Account; onCreate: () => void; onOpenProfile: () => void; onSignOut: () => void }) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    function dismiss(event: PointerEvent) {
+      if (!menuRef.current?.contains(event.target as Node)) setMenuOpen(false);
+    }
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") setMenuOpen(false);
+    }
+    document.addEventListener("pointerdown", dismiss);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", dismiss);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [menuOpen]);
+
   return (
     <header className="topbar">
       <div className="breadcrumb"><span>Espacio de trabajo</span><ChevronRight size={14} /><strong>{section}</strong></div>
       <div className="topbar-actions">
         <label className="search-box"><Search size={16} /><input placeholder="Buscar en EnigmaMeet" aria-label="Buscar" /><kbd>⌘ K</kbd></label>
         <button className="icon-button notification-button" aria-label="Notificaciones"><Bell size={18} /><i /></button>
-        <button className="avatar-button" onClick={onSignOut} aria-label="Cerrar sesión"><Avatar initials={initialsFor(account.name)} color="dark" small /><span>Cerrar sesión</span><ChevronDown size={14} /></button>
+        <div className="account-menu" ref={menuRef}>
+          <button className="avatar-button" onClick={() => setMenuOpen((open) => !open)} aria-label="Abrir menú de cuenta" aria-haspopup="menu" aria-expanded={menuOpen} aria-controls="account-menu-options">
+            <Avatar initials={initialsFor(account.name)} color="dark" small avatarUrl={account.avatarUrl} /><span>{account.name}</span><ChevronDown size={14} />
+          </button>
+          {menuOpen && <div className="account-menu-popover" id="account-menu-options" role="menu" aria-label="Opciones de cuenta">
+            <div className="account-menu-heading"><Avatar initials={initialsFor(account.name)} color="dark" small avatarUrl={account.avatarUrl} /><span><strong>{account.name}</strong><small>{account.email}</small></span></div>
+            <button role="menuitem" onClick={() => { setMenuOpen(false); onOpenProfile(); }}><Camera size={15} /><span>Mi Perfil</span><ChevronRight size={14} /></button>
+            <div className="account-menu-separator" />
+            <button role="menuitem" className="account-signout" onClick={onSignOut}><LogOut size={15} /><span>Cerrar sesión</span></button>
+          </div>}
+        </div>
         <button className="mobile-create" onClick={onCreate} aria-label="Crear evento"><Plus size={19} /></button>
       </div>
     </header>
@@ -126,12 +155,125 @@ function CallDialog({ onClose }: { onClose: () => void }) {
   return <div className="dialog-backdrop" onClick={onClose}><section className="call-dialog" role="dialog" aria-modal="true" aria-labelledby="call-title" onClick={(event) => event.stopPropagation()}><button className="icon-button call-close" onClick={onClose} aria-label="Cerrar"><X size={19} /></button><span className="call-unavailable-icon"><Video size={28} /></span><h2 id="call-title">Llamadas no disponibles</h2><p>El servicio de audio y vídeo todavía no está configurado.</p><button className="button button-secondary" onClick={onClose}>Cerrar</button></section></div>;
 }
 
+function ProfileDialog({ account, onClose, onAccountChange }: { account: Account; onClose: () => void; onAccountChange: (account: Account) => void }) {
+  const [name, setName] = useState(account.name);
+  const [email, setEmail] = useState(account.email);
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [avatarFile, setAvatarFile] = useState<File | null>(null);
+  const [avatarPreview, setAvatarPreview] = useState(account.avatarUrl);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  useEffect(() => {
+    if (!avatarFile) {
+      setAvatarPreview(account.avatarUrl);
+      return;
+    }
+    const previewUrl = URL.createObjectURL(avatarFile);
+    setAvatarPreview(previewUrl);
+    return () => URL.revokeObjectURL(previewUrl);
+  }, [avatarFile, account.avatarUrl]);
+
+  function chooseAvatar(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.currentTarget.files?.[0] ?? null;
+    event.currentTarget.value = "";
+    setError("");
+    setNotice("");
+    if (file && file.size > 1_000_000) {
+      setAvatarFile(null);
+      setError("La imagen no puede superar 1 MB.");
+      return;
+    }
+    setAvatarFile(file);
+  }
+
+  async function saveAvatar() {
+    if (!avatarFile) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const form = new FormData();
+      form.set("image", avatarFile);
+      const response = await fetch("/api/account/avatar", { method: "POST", body: form });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error ?? "No se pudo guardar la foto.");
+      onAccountChange({ ...account, avatarUrl: result.avatarUrl });
+      setAvatarFile(null);
+      setNotice("Foto actualizada y disponible públicamente.");
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "No se pudo guardar la foto.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveProfile(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setError("");
+    setNotice("");
+    if (newPassword && newPassword !== confirmPassword) {
+      setError("Las contraseñas nuevas no coinciden.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const response = await fetch("/api/account", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, email, currentPassword, newPassword }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error ?? "No se pudo actualizar el perfil.");
+      onAccountChange(result.account);
+      setName(result.account.name);
+      setEmail(result.account.email);
+      setCurrentPassword("");
+      setNewPassword("");
+      setConfirmPassword("");
+      setNotice("Tu perfil se ha actualizado.");
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "No se pudo actualizar el perfil.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <div className="dialog-backdrop profile-backdrop" onClick={onClose}>
+    <section className="profile-dialog" role="dialog" aria-modal="true" aria-labelledby="profile-title" onClick={(event) => event.stopPropagation()}>
+      <div className="dialog-heading"><div><p className="eyebrow">TU CUENTA</p><h2 id="profile-title">Mi Perfil</h2><p className="profile-intro">Mantén tu información al día.</p></div><button className="icon-button" onClick={onClose} aria-label="Cerrar"><X size={19} /></button></div>
+      <div className="profile-photo-row">
+        <div className="profile-avatar"><Avatar initials={initialsFor(name || account.name)} color="dark" avatarUrl={avatarPreview} /></div>
+        <div className="profile-photo-copy"><strong>Foto de perfil</strong><span>PNG, JPEG o WebP · máximo 1 MB</span><label className="profile-file-button"><Camera size={14} /> Elegir imagen<input type="file" accept="image/png,image/jpeg,image/webp" onChange={chooseAvatar} /></label></div>
+        {avatarFile && <button className="button button-secondary profile-photo-save" onClick={saveAvatar} disabled={busy}><Check size={14} /> Guardar foto</button>}
+      </div>
+      <form className="profile-form" onSubmit={saveProfile}>
+        <div className="profile-section-title"><span>Información personal</span><i /></div>
+        <label>Nombre<input name="name" autoComplete="name" maxLength={120} required value={name} onChange={(event) => setName(event.target.value)} /></label>
+        <label>Correo electrónico<input name="email" type="email" autoComplete="email" maxLength={255} required value={email} onChange={(event) => setEmail(event.target.value)} /></label>
+        <div className="profile-section-title password-section-title"><span>Seguridad</span><i /></div>
+        <p className="profile-password-hint">Deja estos campos vacíos si no quieres cambiar tu contraseña.</p>
+        <label>Contraseña actual<input name="currentPassword" type="password" autoComplete="current-password" maxLength={128} value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} /></label>
+        <div className="dialog-fields"><label>Nueva contraseña<input name="newPassword" type="password" autoComplete="new-password" minLength={10} maxLength={128} value={newPassword} onChange={(event) => setNewPassword(event.target.value)} /></label><label>Confirmar contraseña<input name="confirmPassword" type="password" autoComplete="new-password" minLength={10} maxLength={128} value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} /></label></div>
+        <p className="profile-feedback" aria-live="polite">{error ? <span className="auth-error">{error}</span> : notice ? <span className="profile-success"><Check size={14} />{notice}</span> : null}</p>
+        <div className="dialog-actions"><button type="button" className="button button-secondary" onClick={onClose}>Cancelar</button><button type="submit" className="button button-primary" disabled={busy}>{busy ? "Guardando…" : "Guardar cambios"}</button></div>
+      </form>
+    </section>
+  </div>;
+}
+
 export default function Dashboard({ account }: { account: Account }) {
   const router = useRouter();
+  const [currentAccount, setCurrentAccount] = useState(account);
   const [section, setSection] = useState<Section>("Inicio");
   const [createOpen, setCreateOpen] = useState(false);
   const [callOpen, setCallOpen] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
   const [events, setEvents] = useState<CalendarEvent[]>([]);
+  useEffect(() => setCurrentAccount(account), [account]);
   async function signOut() {
     try {
       await fetch("/api/auth/logout", { method: "POST" });
@@ -144,10 +286,11 @@ export default function Dashboard({ account }: { account: Account }) {
     if (section === "Calendario") return <Calendar events={events} onCreate={() => setCreateOpen(true)} />;
     if (section === "Llamadas") return <Calls startCall={() => setCallOpen(true)} />;
     if (section === "Contactos") return <Contacts />;
-    return <Overview goTo={setSection} events={events} name={account.name} onCreate={() => setCreateOpen(true)} />;
+    return <Overview goTo={setSection} events={events} name={currentAccount.name} onCreate={() => setCreateOpen(true)} />;
   };
-  return <main className="app-shell"><aside className="sidebar"><a className="brand" href="#inicio" onClick={(event) => { event.preventDefault(); setSection("Inicio"); }}><span className="brand-mark">E</span><span className="brand-name"><strong>ENIGMA</strong><small>MEET</small></span></a><div className="workspace-switch"><span className="workspace-avatar">{initialsFor(account.name)}</span><span><strong>{account.name}</strong><small>Cuenta personal</small></span></div><div className="nav-caption">MENÚ PRINCIPAL</div><nav className="main-nav">{navigation.map(({ name, icon: Icon }) => <button className={`nav-item${section === name ? " nav-active" : ""}`} onClick={() => setSection(name)} key={name}><Icon size={18} strokeWidth={1.8} /><span>{name}</span></button>)}</nav><div className="sidebar-bottom"><button className="nav-item"><Settings2 size={18} strokeWidth={1.8} /><span>Configuración</span></button><button className="nav-item"><CircleHelp size={18} strokeWidth={1.8} /><span>Ayuda</span></button><div className="sidebar-profile"><Avatar initials={initialsFor(account.name)} color="dark" small /><span><strong>{account.name}</strong><small>{account.email}</small></span><MoreHorizontal size={18} /></div></div></aside>
-    <div className="main-area"><Header section={section} account={account} onCreate={() => setCreateOpen(true)} onSignOut={signOut} />{sectionContent()}<footer className="app-footer"><span>ENIGMA MEET <i>·</i> ENIGMA STUDIOS</span><a href="https://enigma-ecosystem.vercel.app" target="_blank" rel="noreferrer"><span className="ecosystem-footer-dot" /> EnigmaEcosystem <ArrowUpRight size={12} /></a></footer></div>
+  return <main className="app-shell"><aside className="sidebar"><a className="brand" href="#inicio" onClick={(event) => { event.preventDefault(); setSection("Inicio"); }}><span className="brand-mark">E</span><span className="brand-name"><strong>ENIGMA</strong><small>MEET</small></span></a><div className="workspace-switch"><span className="workspace-avatar">{currentAccount.avatarUrl ? <img src={currentAccount.avatarUrl} alt="" /> : initialsFor(currentAccount.name)}</span><span><strong>{currentAccount.name}</strong><small>Cuenta personal</small></span></div><div className="nav-caption">MENÚ PRINCIPAL</div><nav className="main-nav">{navigation.map(({ name, icon: Icon }) => <button className={`nav-item${section === name ? " nav-active" : ""}`} onClick={() => setSection(name)} key={name}><Icon size={18} strokeWidth={1.8} /><span>{name}</span></button>)}</nav><div className="sidebar-bottom"><button className="nav-item"><Settings2 size={18} strokeWidth={1.8} /><span>Configuración</span></button><button className="nav-item"><CircleHelp size={18} strokeWidth={1.8} /><span>Ayuda</span></button><div className="sidebar-profile"><Avatar initials={initialsFor(currentAccount.name)} color="dark" small avatarUrl={currentAccount.avatarUrl} /><span><strong>{currentAccount.name}</strong><small>{currentAccount.email}</small></span><MoreHorizontal size={18} /></div></div></aside>
+    <div className="main-area"><Header section={section} account={currentAccount} onCreate={() => setCreateOpen(true)} onOpenProfile={() => setProfileOpen(true)} onSignOut={signOut} />{sectionContent()}<footer className="app-footer"><span>ENIGMA MEET <i>·</i> ENIGMA STUDIOS</span><a href="https://enigma-ecosystem.vercel.app" target="_blank" rel="noreferrer"><span className="ecosystem-footer-dot" /> EnigmaEcosystem <ArrowUpRight size={12} /></a></footer></div>
     {createOpen && <EventDialog onClose={() => setCreateOpen(false)} onSave={(event) => setEvents([...events, event])} />}{callOpen && <CallDialog onClose={() => setCallOpen(false)} />}
+    {profileOpen && <ProfileDialog account={currentAccount} onClose={() => setProfileOpen(false)} onAccountChange={(updated) => { setCurrentAccount(updated); router.refresh(); }} />}
   </main>;
 }

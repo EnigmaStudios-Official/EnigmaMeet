@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { cookies } from "next/headers";
 import { and, eq, gt } from "drizzle-orm";
 import { getDb } from "@/lib/db";
@@ -9,6 +9,13 @@ import { getDatabaseErrorCode, getErrorName } from "@/lib/auth-errors";
 const sessionCookie = "enigmeet_session";
 const sessionDuration = 30 * 24 * 60 * 60 * 1000;
 type Account = { id: string; name: string; email: string };
+type CurrentAccount = Account & { avatarUrl: string | null };
+
+function publicAvatarUrl(id: string, storedAvatar: string | null) {
+  if (!storedAvatar) return null;
+  const version = createHash("sha256").update(storedAvatar).digest("hex").slice(0, 12);
+  return `/api/users/${encodeURIComponent(id)}/avatar?v=${version}`;
+}
 
 async function startSession(userId: string) {
   const token = randomBytes(32).toString("base64url");
@@ -65,17 +72,41 @@ export async function loginAccount(email: string, password: string): Promise<Acc
   return { id: account.id, name: account.name, email: account.email };
 }
 
-export async function getCurrentAccount(): Promise<Account | null> {
+export async function updateAccount(
+  id: string,
+  profile: { name: string; email: string; currentPassword?: string; newPassword?: string },
+): Promise<CurrentAccount> {
+  const db = getDb();
+  const [account] = await db.select({ passwordHash: users.passwordHash }).from(users).where(eq(users.id, id)).limit(1);
+  if (!account) throw new Error("ACCOUNT_NOT_FOUND");
+
+  const values: { name: string; email: string; passwordHash?: string } = {
+    name: profile.name,
+    email: profile.email,
+  };
+  if (profile.newPassword) {
+    if (!account.passwordHash || !profile.currentPassword || !(await verifyPassword(profile.currentPassword, account.passwordHash))) {
+      throw new Error("CURRENT_PASSWORD_INVALID");
+    }
+    values.passwordHash = await hashPassword(profile.newPassword);
+  }
+
+  const [updated] = await db.update(users).set(values).where(eq(users.id, id))
+    .returning({ id: users.id, name: users.name, email: users.email, avatarUrl: users.avatarUrl });
+  return { ...updated, avatarUrl: publicAvatarUrl(updated.id, updated.avatarUrl) };
+}
+
+export async function getCurrentAccount(): Promise<CurrentAccount | null> {
   const cookieStore = await cookies();
   const token = cookieStore.get(sessionCookie)?.value;
   if (!token) return null;
 
-  const [result] = await getDb().select({ id: users.id, name: users.name, email: users.email })
+  const [result] = await getDb().select({ id: users.id, name: users.name, email: users.email, avatarUrl: users.avatarUrl })
     .from(sessions)
     .innerJoin(users, eq(sessions.userId, users.id))
     .where(and(eq(sessions.tokenHash, hashSessionToken(token)), gt(sessions.expiresAt, new Date())))
     .limit(1);
-  return result ?? null;
+  return result ? { ...result, avatarUrl: publicAvatarUrl(result.id, result.avatarUrl) } : null;
 }
 
 export async function endCurrentSession() {

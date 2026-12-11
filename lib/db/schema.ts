@@ -1,4 +1,4 @@
-import { boolean, pgTable, primaryKey, text, timestamp, varchar } from "drizzle-orm/pg-core";
+import { boolean, index, jsonb, pgTable, primaryKey, serial, text, timestamp, varchar } from "drizzle-orm/pg-core";
 
 export const users = pgTable("users", {
   id: text("id").primaryKey(),
@@ -30,6 +30,12 @@ export const conversationMembers = pgTable("conversation_members", {
   joinedAt: timestamp("joined_at", { withTimezone: true }).defaultNow().notNull(),
 }, (table) => [primaryKey({ columns: [table.conversationId, table.userId] })]);
 
+export const contacts = pgTable("contacts", {
+  ownerId: text("owner_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  contactId: text("contact_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [primaryKey({ columns: [table.ownerId, table.contactId] })]);
+
 export const messages = pgTable("messages", {
   id: text("id").primaryKey(),
   conversationId: text("conversation_id").notNull().references(() => conversations.id, { onDelete: "cascade" }),
@@ -51,7 +57,19 @@ export const events = pgTable("events", {
 export const calls = pgTable("calls", {
   id: text("id").primaryKey(),
   conversationId: text("conversation_id").references(() => conversations.id, { onDelete: "set null" }),
+  callerId: text("caller_id").references(() => users.id, { onDelete: "set null" }),
+  calleeId: text("callee_id").references(() => users.id, { onDelete: "set null" }),
   kind: varchar("kind", { length: 12 }).notNull(),
+  status: varchar("status", { length: 12 }).default("ended").notNull(),
   startedAt: timestamp("started_at", { withTimezone: true }).defaultNow().notNull(),
   endedAt: timestamp("ended_at", { withTimezone: true }),
-});
+}, (table) => [index("calls_callee_status_idx").on(table.calleeId, table.status)]);
+
+export const callSignals = pgTable("call_signals", {
+  id: serial("id").primaryKey(),
+  callId: text("call_id").notNull().references(() => calls.id, { onDelete: "cascade" }),
+  senderId: text("sender_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  kind: varchar("kind", { length: 12 }).notNull(),
+  payload: jsonb("payload").$type<Record<string, unknown>>().notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [index("call_signals_call_id_id_idx").on(table.callId, table.id)]);

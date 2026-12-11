@@ -11,7 +11,7 @@ const sessionDuration = 30 * 24 * 60 * 60 * 1000;
 type Account = { id: string; name: string; email: string };
 type CurrentAccount = Account & { avatarUrl: string | null };
 
-function publicAvatarUrl(id: string, storedAvatar: string | null) {
+export function getPublicAvatarUrl(id: string, storedAvatar: string | null) {
   if (!storedAvatar) return null;
   const version = createHash("sha256").update(storedAvatar).digest("hex").slice(0, 12);
   return `/api/users/${encodeURIComponent(id)}/avatar?v=${version}`;
@@ -93,7 +93,7 @@ export async function updateAccount(
 
   const [updated] = await db.update(users).set(values).where(eq(users.id, id))
     .returning({ id: users.id, name: users.name, email: users.email, avatarUrl: users.avatarUrl });
-  return { ...updated, avatarUrl: publicAvatarUrl(updated.id, updated.avatarUrl) };
+  return { ...updated, avatarUrl: getPublicAvatarUrl(updated.id, updated.avatarUrl) };
 }
 
 export async function getCurrentAccount(): Promise<CurrentAccount | null> {
@@ -106,7 +106,7 @@ export async function getCurrentAccount(): Promise<CurrentAccount | null> {
     .innerJoin(users, eq(sessions.userId, users.id))
     .where(and(eq(sessions.tokenHash, hashSessionToken(token)), gt(sessions.expiresAt, new Date())))
     .limit(1);
-  return result ? { ...result, avatarUrl: publicAvatarUrl(result.id, result.avatarUrl) } : null;
+  return result ? { ...result, avatarUrl: getPublicAvatarUrl(result.id, result.avatarUrl) } : null;
 }
 
 export async function endCurrentSession() {

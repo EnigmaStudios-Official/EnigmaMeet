@@ -12,7 +12,8 @@ import { CallRoom, IncomingCallDialog, type ActiveCall, type IncomingCall } from
 import { CallsPage, ContactsPage, type CallKind, type SavedContact } from "@/app/communication-client";
 
 type Section = "Inicio" | "Mensajes" | "Calendario" | "Llamadas" | "Contactos";
-type CalendarEvent = { id: number; title: string; time: string; tag: string; day: string };
+type CalendarEvent = { id: string; title: string; time: string; tag: string; day: string };
+type CalendarEventDraft = { title: string; tag: string; startsAt: string };
 type Account = { id: string; name: string; email: string; avatarUrl: string | null };
 
 const navigation: { name: Section; icon: LucideIcon }[] = [
@@ -130,15 +131,44 @@ function Calendar({ events, onCreate }: { events: CalendarEvent[]; onCreate: () 
   </div>;
 }
 
-function EventDialog({ onClose, onSave }: { onClose: () => void; onSave: (event: CalendarEvent) => void }) {
-  function submit(event: FormEvent<HTMLFormElement>) {
+function calendarEventFromApi(event: { id: string; title: string; tag: string; startsAt: string }): CalendarEvent {
+  const startsAt = new Date(event.startsAt);
+  return {
+    id: event.id,
+    title: event.title,
+    tag: event.tag,
+    day: localDay(startsAt),
+    time: startsAt.toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }),
+  };
+}
+
+function EventDialog({ onClose, onSave }: { onClose: () => void; onSave: (event: CalendarEventDraft) => Promise<void> }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     const day = String(form.get("day") || localDay(new Date()));
-    onSave({ id: Date.now(), title: String(form.get("title")), time: String(form.get("time")), tag: String(form.get("tag")), day });
-    onClose();
+    const time = String(form.get("time"));
+    const startsAt = new Date(`${day}T${time}`);
+    const localTime = `${String(startsAt.getHours()).padStart(2, "0")}:${String(startsAt.getMinutes()).padStart(2, "0")}`;
+    if (Number.isNaN(startsAt.getTime()) || localDay(startsAt) !== day || localTime !== time) {
+      setError("La fecha o la hora del evento no son válidas.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      await onSave({ title: String(form.get("title")), tag: String(form.get("tag")), startsAt: startsAt.toISOString() });
+      onClose();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "No se pudo guardar el evento.");
+    } finally {
+      setBusy(false);
+    }
   }
-  return <div className="dialog-backdrop" onClick={onClose}><section className="event-dialog" role="dialog" aria-modal="true" aria-labelledby="dialog-title" onClick={(event) => event.stopPropagation()}><div className="dialog-heading"><div><p className="eyebrow">AGENDA</p><h2 id="dialog-title">Crear evento</h2></div><button className="icon-button" onClick={onClose} aria-label="Cerrar"><X size={19} /></button></div><form onSubmit={submit}><label>Nombre del evento<input name="title" required autoFocus /></label><div className="dialog-fields"><label>Fecha<input name="day" type="date" defaultValue={localDay(new Date())} required /></label><label>Hora<input name="time" type="time" required /></label></div><label>Tipo de evento<select name="tag"><option>Reunión de equipo</option><option>Trabajo concentrado</option><option>Presentación</option><option>Personal</option></select></label><div className="dialog-actions"><button type="button" className="button button-secondary" onClick={onClose}>Cancelar</button><button type="submit" className="button button-primary"><CalendarDays size={16} /> Guardar evento</button></div></form></section></div>;
+  return <div className="dialog-backdrop" onClick={onClose}><section className="event-dialog" role="dialog" aria-modal="true" aria-labelledby="dialog-title" onClick={(event) => event.stopPropagation()}><div className="dialog-heading"><div><p className="eyebrow">AGENDA</p><h2 id="dialog-title">Crear evento</h2></div><button className="icon-button" onClick={onClose} aria-label="Cerrar"><X size={19} /></button></div><form onSubmit={submit}><label>Nombre del evento<input name="title" maxLength={180} required autoFocus /></label><div className="dialog-fields"><label>Fecha<input name="day" type="date" defaultValue={localDay(new Date())} required /></label><label>Hora<input name="time" type="time" required /></label></div><label>Tipo de evento<select name="tag"><option>Reunión de equipo</option><option>Trabajo concentrado</option><option>Presentación</option><option>Personal</option></select></label>{error && <p className="auth-error" role="alert">{error}</p>}<div className="dialog-actions"><button type="button" className="button button-secondary" onClick={onClose} disabled={busy}>Cancelar</button><button type="submit" className="button button-primary" disabled={busy}><CalendarDays size={16} />{busy ? "Guardando…" : "Guardar evento"}</button></div></form></section></div>;
 }
 
 function ProfileDialog({ account, onClose, onAccountChange }: { account: Account; onClose: () => void; onAccountChange: (account: Account) => void }) {
@@ -262,7 +292,24 @@ export default function Dashboard({ account }: { account: Account }) {
   const [incomingBusy, setIncomingBusy] = useState(false);
   const [callError, setCallError] = useState("");
   const [events, setEvents] = useState<CalendarEvent[]>([]);
+  const [eventError, setEventError] = useState("");
   useEffect(() => setCurrentAccount(account), [account]);
+
+  useEffect(() => {
+    let stopped = false;
+    async function loadEvents() {
+      try {
+        const response = await fetch("/api/events", { cache: "no-store" });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error ?? "No se pudieron cargar los eventos.");
+        if (!stopped) setEvents(result.events.map(calendarEventFromApi));
+      } catch (reason) {
+        if (!stopped) setEventError(reason instanceof Error ? reason.message : "No se pudieron cargar los eventos.");
+      }
+    }
+    void loadEvents();
+    return () => { stopped = true; };
+  }, []);
 
   useEffect(() => {
     let stopped = false;
@@ -343,6 +390,17 @@ export default function Dashboard({ account }: { account: Account }) {
       router.refresh();
     }
   }
+  async function saveEvent(event: CalendarEventDraft) {
+    const response = await fetch("/api/events", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title: event.title, tag: event.tag, startsAt: event.startsAt }),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error ?? "No se pudo guardar el evento.");
+    setEvents((current) => [...current, calendarEventFromApi(result.event)]);
+    setEventError("");
+  }
   const sectionContent = () => {
     if (section === "Mensajes") return <Messages />;
     if (section === "Calendario") return <Calendar events={events} onCreate={() => setCreateOpen(true)} />;
@@ -352,8 +410,9 @@ export default function Dashboard({ account }: { account: Account }) {
   };
   return <main className="app-shell"><aside className="sidebar"><a className="brand" href="#inicio" onClick={(event) => { event.preventDefault(); setSection("Inicio"); }}><span className="brand-mark">E</span><span className="brand-name"><strong>ENIGMA</strong><small>MEET</small></span></a><div className="workspace-switch"><span className="workspace-avatar">{currentAccount.avatarUrl ? <img src={currentAccount.avatarUrl} alt="" /> : initialsFor(currentAccount.name)}</span><span><strong>{currentAccount.name}</strong><small>Cuenta personal</small></span></div><div className="nav-caption">MENÚ PRINCIPAL</div><nav className="main-nav">{navigation.map(({ name, icon: Icon }) => <button className={`nav-item${section === name ? " nav-active" : ""}`} onClick={() => setSection(name)} key={name}><Icon size={18} strokeWidth={1.8} /><span>{name}</span></button>)}</nav><div className="sidebar-bottom"><button className="nav-item"><Settings2 size={18} strokeWidth={1.8} /><span>Configuración</span></button><button className="nav-item"><CircleHelp size={18} strokeWidth={1.8} /><span>Ayuda</span></button><div className="sidebar-profile"><Avatar initials={initialsFor(currentAccount.name)} color="dark" small avatarUrl={currentAccount.avatarUrl} /><span><strong>{currentAccount.name}</strong><small>{currentAccount.email}</small></span><MoreHorizontal size={18} /></div></div></aside>
     <div className="main-area"><Header section={section} account={currentAccount} onCreate={() => setCreateOpen(true)} onOpenProfile={() => setProfileOpen(true)} onSignOut={signOut} />{sectionContent()}<footer className="app-footer"><span>ENIGMA MEET <i>·</i> ENIGMA STUDIOS</span><a href="https://enigma-ecosystem.vercel.app" target="_blank" rel="noreferrer"><span className="ecosystem-footer-dot" /> EnigmaEcosystem <ArrowUpRight size={12} /></a></footer></div>
-    {createOpen && <EventDialog onClose={() => setCreateOpen(false)} onSave={(event) => setEvents([...events, event])} />}
+    {createOpen && <EventDialog onClose={() => setCreateOpen(false)} onSave={saveEvent} />}
     {callError && <div className="call-toast" role="alert"><span>{callError}</span><button onClick={() => setCallError("")} aria-label="Cerrar mensaje"><X size={15} /></button></div>}
+    {eventError && <div className="call-toast" role="alert"><span>{eventError}</span><button onClick={() => setEventError("")} aria-label="Cerrar mensaje"><X size={15} /></button></div>}
     {incomingCall && !activeCall && <IncomingCallDialog call={incomingCall} busy={incomingBusy} onAccept={acceptIncomingCall} onDecline={declineIncomingCall} />}
     {activeCall && <CallRoom call={activeCall} currentUserId={currentAccount.id} onClose={() => setActiveCall(null)} />}
     {profileOpen && <ProfileDialog account={currentAccount} onClose={() => setProfileOpen(false)} onAccountChange={(updated) => { setCurrentAccount(updated); router.refresh(); }} />}
